@@ -36,6 +36,11 @@ const routes = [
 
             },
             {
+                path: '/dev/company',
+                component: () => import('../components/page/company/company.vue'),
+                meta: {title: '公司应用'}
+            },
+            {
                 path: '/updatePwd',
                 component: () => import('../components/page/UpdatePwd.vue'),
                 meta: {title: '更新密码'}

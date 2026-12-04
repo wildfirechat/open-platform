@@ -54,6 +54,12 @@ public class ShiroConfig {
         filterChainDefinitionMap.put("/api/application/del/**", "perms[user:admin]");
         filterChainDefinitionMap.put("/api/application/media/upload", "perms[user:admin]");
 
+        // 多公司支持：公司列表、公司维度关联应用、应用分配只允许管理后台访问
+        filterChainDefinitionMap.put("/api/company/list", "perms[user:admin]");
+        filterChainDefinitionMap.put("/api/company/application/**", "perms[user:admin]");
+        filterChainDefinitionMap.put("/api/application/companies/**", "perms[user:admin]");
+        filterChainDefinitionMap.put("/api/application/assign", "perms[user:admin]");
+
         // 只读接口允许匿名访问
         filterChainDefinitionMap.put("/api/application/get/**", "anon");
         filterChainDefinitionMap.put("/api/application/list", "anon");

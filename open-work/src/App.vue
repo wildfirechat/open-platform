@@ -148,6 +148,9 @@ export default {
                     appType: 2,
                     authCode: authCode,
                 }).then(() => {
+                    // 应用列表在 created() 里已经拉过一次，但那时可能还没登录（拿不到公司信息）。
+                    // 多公司支持后应用要按登录用户所属公司过滤，登录成功后必须重新拉取一次。
+                    this.getAppList();
                     this.getFavAppList();
                     this.getAccount(false);
                 }).catch(reason => {

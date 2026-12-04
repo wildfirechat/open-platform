@@ -37,8 +37,18 @@
             <span class="id-label">{{ idLabel }}</span>
             <code class="wf-mono id-value" :title="app.targetId">{{ app.targetId || '—' }}</code>
             <button
+                v-if="showAssign && app.targetId"
+                class="card-action assign"
+                type="button"
+                :aria-label="`分配 ${app.name}`"
+                @click.stop="$emit('assign', app)"
+                @keydown.stop
+            >
+                分配
+            </button>
+            <button
                 v-if="app.targetId"
-                class="copy"
+                class="card-action copy"
                 type="button"
                 :aria-label="`复制 ${idLabel}`"
                 @click.stop="copy"
@@ -72,9 +82,14 @@ export default {
         badges: {
             type: Array,
             default: () => []
+        },
+        // 是否显示「分配」入口（仅应用需要按公司分配）
+        showAssign: {
+            type: Boolean,
+            default: false
         }
     },
-    emits: ['open'],
+    emits: ['open', 'assign'],
     data() {
         return {
             copied: false,
@@ -237,18 +252,42 @@ export default {
     transition: opacity 0.15s ease, background-color 0.15s ease;
 }
 
-.resource-card:hover .copy,
-.copy:focus-visible {
+/* 「分配」和「复制」使用同一套按钮样式，只有 hover 显示逻辑不同 */
+.card-action {
+    flex: none;
+    padding: 2px 8px;
+    font: inherit;
+    font-size: var(--wf-text-xs);
+    color: var(--wf-brand);
+    background: transparent;
+    border: 1px solid var(--wf-border);
+    border-radius: var(--wf-radius);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+/* 分配是应用页的主要操作，触摸设备上常驻，桌面端也保持可发现性 */
+.card-action.assign {
     opacity: 1;
 }
 
-.copy:hover {
+.resource-card:hover .copy,
+.resource-card:hover .card-action,
+.copy:focus-visible,
+.card-action:focus-visible {
+    opacity: 1;
+}
+
+.copy:hover,
+.card-action:hover {
     background: var(--wf-brand-bg);
 }
 
 /* 触摸设备上没有 hover，复制按钮必须常驻 */
 @media (hover: none) {
-    .copy {
+    .copy,
+    .card-action {
         opacity: 1;
     }
 }

@@ -1,6 +1,8 @@
 package cn.wildfirechat.app;
 
+import cn.wildfirechat.app.pojo.ApplicationAssignRequest;
 import cn.wildfirechat.app.pojo.ClientLoginRequest;
+import cn.wildfirechat.app.pojo.CompanyApplicationAddRequest;
 import cn.wildfirechat.app.pojo.LoginRequest;
 import cn.wildfirechat.app.pojo.PojoApplicationEntity;
 import cn.wildfirechat.app.pojo.UpdatePasswordRequest;
@@ -105,6 +107,47 @@ public class ApiController {
     @GetMapping(value = "application/list_all", produces = "application/json;charset=UTF-8")
     public Object listAllApplication() {
         return mService.listApplication(-1);
+    }
+
+    /*
+    公司列表，管理后台（来自组织架构服务的只读数据源）
+    */
+    @GetMapping(value = "company/list", produces = "application/json;charset=UTF-8")
+    public Object listCompanies() {
+        return mService.listCompanies();
+    }
+
+    /*
+    查询某个应用已分配给哪些公司，管理后台
+    */
+    @GetMapping(value = "application/companies/{targetId}", produces = "application/json;charset=UTF-8")
+    public Object getApplicationCompanies(@PathVariable("targetId") String targetId) {
+        return mService.getApplicationCompanies(targetId);
+    }
+
+    /*
+    应用分配：设置某个应用的可见公司，管理后台
+    */
+    @PostMapping(value = "application/assign", produces = "application/json;charset=UTF-8")
+    public Object assignApplicationCompanies(@RequestBody ApplicationAssignRequest request) {
+        return mService.assignApplicationCompanies(request.targetId, request.companyIds);
+    }
+
+    /*
+    公司维度：给某家公司批量关联应用，管理后台
+    */
+    @PostMapping(value = "company/application/add", produces = "application/json;charset=UTF-8")
+    public Object addCompanyApplications(@RequestBody CompanyApplicationAddRequest request) {
+        return mService.addCompanyApplications(request.companyId, request.targetIds);
+    }
+
+    /*
+    公司维度：移除某家公司与某个应用的关联，管理后台
+    */
+    @DeleteMapping(value = "company/application/{companyId}/{targetId}", produces = "application/json;charset=UTF-8")
+    public Object removeCompanyApplication(@PathVariable("companyId") int companyId,
+                                           @PathVariable("targetId") String targetId) {
+        return mService.removeCompanyApplication(companyId, targetId);
     }
 
     /*

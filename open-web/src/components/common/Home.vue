@@ -98,12 +98,6 @@ export default {
             modifyPwdDialogVisible: false,
             updatingPwd: false,
             updatePwdRequest: {oldPwd: '', newPwd: '', confirmNewPwd: ''},
-            navItems: [
-                // /index 是登录后的落地路由，指向的也是应用页
-                {path: '/dev/app', label: '应用', alias: ['/index']},
-                {path: '/dev/channel', label: '频道'},
-                {path: '/dev/robot', label: '机器人'}
-            ],
             rules: {
                 oldPwd: [{required: true, message: '请输入当前密码', trigger: 'blur'}],
                 newPwd: [{required: true, message: '请输入新密码', trigger: 'blur'}],
@@ -121,11 +115,26 @@ export default {
         accountInitial() {
             const name = this.account.displayName;
             return name ? name.trim().charAt(0).toUpperCase() : '·';
+        },
+        // 侧边栏菜单：配置了组织架构服务数据源时，才出现「公司」页面
+        navItems() {
+            const items = [
+                // /index 是登录后的落地路由，指向的也是应用页
+                {path: '/dev/app', label: '应用', alias: ['/index']},
+                {path: '/dev/channel', label: '频道'},
+                {path: '/dev/robot', label: '机器人'}
+            ];
+            if (this.$store.state.app.companyEnabled) {
+                items.push({path: '/dev/company', label: '公司'});
+            }
+            return items;
         }
     },
     created() {
         this.$store.dispatch('getAppList');
         this.$store.dispatch('getAccount');
+        // 公司列表决定侧边栏是否出现「公司」，以及应用分配/公司页面的可选公司
+        this.$store.dispatch('getCompanyList').catch(() => { /* 错误由 axios 拦截器统一提示 */ });
     },
     methods: {
         isActive(item) {

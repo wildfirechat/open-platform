@@ -27,7 +27,9 @@
                 :accent="config.accent"
                 :id-label="config.idLabel"
                 :badges="badgesFor(item)"
+                :show-assign="config.key === 'app' && companyEnabled"
                 @open="openEdit"
+                @assign="openAssign"
             />
         </div>
 
@@ -52,8 +54,21 @@
             :config="config"
             :source="editing"
             :submitting="submitting"
+            :company-enabled="companyEnabled"
             @submit="update"
             @delete="remove"
+            @assign="openAssignFromEdit"
+        />
+
+        <!-- 应用分配：按公司设置可见范围（仅应用页） -->
+        <ApplicationAssignDialog
+            v-if="config.key === 'app'"
+            v-model="assignVisible"
+            :app="assignTarget"
+            :companies="companies"
+            :company-enabled="companyEnabled"
+            :submitting="assigning"
+            @submit="submitAssign"
         />
     </div>
 </template>
@@ -61,11 +76,12 @@
 <script>
 import ResourceCard from '@/components/common/ResourceCard';
 import ResourceFormDialog from '@/components/common/ResourceFormDialog';
+import ApplicationAssignDialog from '@/components/common/ApplicationAssignDialog';
 import AppInfo from '@/model/appInfo';
 
 export default {
     name: 'ResourcePage',
-    components: { ResourceCard, ResourceFormDialog },
+    components: { ResourceCard, ResourceFormDialog, ApplicationAssignDialog },
     props: {
         // 来自 config/resourceTypes.js，决定这个页面展示哪一类资源
         config: {
@@ -79,7 +95,11 @@ export default {
             editVisible: false,
             submitting: false,
             draft: new AppInfo(this.config.type),
-            editing: new AppInfo(this.config.type)
+            editing: new AppInfo(this.config.type),
+            // 应用分配
+            assignVisible: false,
+            assignTarget: null,
+            assigning: false
         };
     },
     computed: {
@@ -88,7 +108,17 @@ export default {
         },
         loaded() {
             return this.$store.state.app.loaded;
+        },
+        // 公司列表来自组织架构服务的只读数据源
+        companies() {
+            return this.$store.state.app.companies || [];
+        },
+        companyEnabled() {
+            return this.$store.state.app.companyEnabled;
         }
+    },
+    created() {
+        // Home.vue 已经统一拉取公司列表；这里不再重复请求
     },
     methods: {
         badgesFor(item) {
@@ -99,6 +129,12 @@ export default {
                 }
                 if (item.type === 3) {
                     badges.push('网页');
+                }
+                // 启用了组织架构服务数据源时展示公司分配状态。
+                // 未分配 = 客户端所有公司都不可见；全局应用也要分配公司，所以同样展示。
+                if (this.companyEnabled) {
+                    const companyIds = Array.isArray(item.companyIds) ? item.companyIds : [];
+                    badges.push(companyIds.length ? `${companyIds.length} 家公司` : '未分配');
                 }
             } else if (this.config.key === 'channel' && item.global) {
                 badges.push('广播');
@@ -113,6 +149,37 @@ export default {
             // 弹窗内部会再复制一份，这里只是把选中的资源交给它作为初始值
             this.editing = item;
             this.editVisible = true;
+        },
+        openAssign(item) {
+            this.assignTarget = item;
+            this.assignVisible = true;
+            // 拉取最新的分配关系再展示，避免列表数据过期；失败时退回列表里带的数据
+            this.$store.dispatch('getApplicationCompanies', item.targetId)
+                .then((data) => {
+                    if (data && this.assignTarget && this.assignTarget.targetId === item.targetId) {
+                        this.assignTarget = Object.assign({}, item, {
+                            companyIds: data.companyIds || []
+                        });
+                    }
+                })
+                .catch(() => { /* 拦截器已提示，弹窗继续使用列表数据 */ });
+        },
+        // 从「编辑应用」弹窗进入分配：先关编辑弹窗，再打开分配弹窗
+        openAssignFromEdit(app) {
+            this.editVisible = false;
+            this.openAssign(app);
+        },
+        submitAssign(payload) {
+            this.assigning = true;
+            this.$store.dispatch('assignApp', payload)
+                .then(() => {
+                    this.assignVisible = false;
+                    this.$message.success('应用分配已保存');
+                })
+                .catch(() => { /* 错误提示由 axios 拦截器统一处理 */ })
+                .finally(() => {
+                    this.assigning = false;
+                });
         },
         create(payload) {
             this.run(

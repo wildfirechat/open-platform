@@ -2,7 +2,10 @@ package cn.wildfirechat.app;
 
 
 import cn.wildfirechat.app.jpa.*;
+import cn.wildfirechat.app.org.jpa.OrgCompanyEntity;
 import cn.wildfirechat.app.pojo.*;
+import cn.wildfirechat.app.service.ApplicationVisibilityService;
+import cn.wildfirechat.app.service.CompanyService;
 import cn.wildfirechat.app.shiro.AuthCodeToken;
 import cn.wildfirechat.app.tools.RateLimiter;
 import cn.wildfirechat.common.ErrorCode;
@@ -60,9 +63,11 @@ import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -111,6 +116,15 @@ public class ServiceImpl implements Service {
 
     @Autowired
     private UserApplicationRepository userApplicationRepository;
+
+    @Autowired
+    private ApplicationCompanyRepository applicationCompanyRepository;
+
+    @Autowired
+    private CompanyService companyService;
+
+    @Autowired
+    private ApplicationVisibilityService applicationVisibilityService;
 
     private RateLimiter rateLimiter;
 
@@ -377,6 +391,8 @@ public class ServiceImpl implements Service {
             return RestResult.error(ERROR_NOT_EXIST);
         }
         applicationEntityRepository.delete(optionalApplicationEntity.get());
+        // 应用删除后，它在关系对应表里的“可见公司”记录也一并删除，避免留下孤儿数据
+        applicationCompanyRepository.deleteByApplicationId(targetId);
         int type = optionalApplicationEntity.get().getType();
         if (type == 0 || type == 1) {
             GeneralAdmin.destroyChannel(optionalApplicationEntity.get().getTargetId());
@@ -550,12 +566,18 @@ public class ServiceImpl implements Service {
         ApplicationEntity entity = optionalApplicationEntity.get();
 
         Subject subject = SecurityUtils.getSubject();
-        boolean fullInfo = false;
-        if (subject.isAuthenticated() && subject.isPermitted("user:admin")) {
-            fullInfo = true;
+        boolean fullInfo = subject.isAuthenticated() && subject.isPermitted("user:admin");
+
+        // 客户端只能拿到自己公司可见的应用，避免绕过列表接口直接按 targetId 拉取到别的公司的应用
+        if (!fullInfo && !applicationVisibilityService.isVisible(entity, getUserId())) {
+            return RestResult.error(ERROR_NOT_EXIST);
         }
 
         PojoApplicationEntity pojoApplicationEntity = convertApplicationEntity(entity, fullInfo);
+        // 只有启用了多公司能力时才返回 companyIds，保持未配置数据源时的旧响应结构
+        if (fullInfo && applicationVisibilityService.isCompanyScopeEnabled()) {
+            pojoApplicationEntity.companyIds = applicationVisibilityService.loadAssignedCompanyIds(targetId);
+        }
 
         return RestResult.ok(pojoApplicationEntity);
     }
@@ -568,13 +590,45 @@ public class ServiceImpl implements Service {
         if (type < -1 || type > 3) {
             return RestResult.error(ERROR_CODE_APPLICATION_TYPE_INVALID);
         }
-        List<PojoApplicationEntity> list = new ArrayList<>();
+
+        // 客户端（非管理员）需要按公司过滤；管理员看全部，并额外返回分配关系用于展示/编辑
+        String userId = fullInfo ? null : getUserId();
+
+        List<ApplicationEntity> candidates = new ArrayList<>();
         applicationEntityRepository.findAll().forEach(entity -> {
             // type 0(应用)查询时，同时返回 type 3(纯网页应用)，二者都会展示在客户端工作台
             if (type == -1 || entity.getType() == type || (type == 0 && entity.getType() == 3)) {
-                list.add(convertApplicationEntity(entity, fullInfo));
+                candidates.add(entity);
             }
         });
+
+        // 一次性把分配关系读出来，避免逐条应用查询（N+1）
+        Set<String> candidateIds = new HashSet<>();
+        for (ApplicationEntity entity : candidates) {
+            if (entity.getTargetId() != null) {
+                candidateIds.add(entity.getTargetId());
+            }
+        }
+        Map<String, List<Integer>> assignmentMap = Collections.emptyMap();
+        if (fullInfo || applicationVisibilityService.isCompanyScopeEnabled()) {
+            assignmentMap = applicationVisibilityService.loadAssignments(candidateIds);
+        }
+
+        List<PojoApplicationEntity> list = new ArrayList<>();
+        for (ApplicationEntity entity : candidates) {
+            List<Integer> assigned = assignmentMap.get(entity.getTargetId());
+            if (assigned == null) {
+                assigned = Collections.emptyList();
+            }
+            if (!fullInfo && !applicationVisibilityService.isVisible(entity, userId, assigned)) {
+                continue;
+            }
+            PojoApplicationEntity pojo = convertApplicationEntity(entity, fullInfo);
+            if (fullInfo && applicationVisibilityService.isCompanyScopeEnabled()) {
+                pojo.companyIds = assigned;
+            }
+            list.add(pojo);
+        }
 
         return RestResult.ok(list);
     }
@@ -583,14 +637,41 @@ public class ServiceImpl implements Service {
     public RestResult listGlobalApplication() {
         Subject subject = SecurityUtils.getSubject();
         boolean fullInfo = subject.isAuthenticated() && subject.isPermitted("user:admin");
+        String userId = fullInfo ? null : getUserId();
+
+        List<ApplicationEntity> candidates = new ArrayList<>();
+        applicationEntityRepository.findAllGlobalEntity().forEach(candidates::add);
+
+        // 全局应用同样要按公司分配过滤：global 只表示「分配到的公司内全员可见」，
+        // 不再是跨公司的可见性豁免。未分配时仍按规则对所有公司可见。
+        List<ApplicationEntity> visibleEntities = fullInfo
+                ? candidates
+                : applicationVisibilityService.filterVisible(candidates, userId);
 
         List<PojoApplicationEntity> list = new ArrayList<>();
-        applicationEntityRepository.findAllGlobalEntity().forEach(entity -> list.add(convertApplicationEntity(entity, fullInfo)));
+        for (ApplicationEntity entity : visibleEntities) {
+            PojoApplicationEntity pojo = convertApplicationEntity(entity, fullInfo);
+            if (fullInfo && applicationVisibilityService.isCompanyScopeEnabled()) {
+                pojo.companyIds = applicationVisibilityService.loadAssignedCompanyIds(entity.getTargetId());
+            }
+            list.add(pojo);
+        }
         return RestResult.ok(list);
     }
 
     @Override
     public RestResult favApplication(String targetId) {
+        // 客户端只能收藏自己可见的应用，避免收藏到别的公司的应用（即使收藏了列表也会再过滤）
+        Optional<ApplicationEntity> optionalApplicationEntity = applicationEntityRepository.findByTargetId(targetId);
+        if (!optionalApplicationEntity.isPresent()) {
+            return RestResult.error(ERROR_NOT_EXIST);
+        }
+        Subject subject = SecurityUtils.getSubject();
+        boolean fullInfo = subject.isAuthenticated() && subject.isPermitted("user:admin");
+        if (!fullInfo && !applicationVisibilityService.isVisible(optionalApplicationEntity.get(), getUserId())) {
+            return RestResult.error(ERROR_NOT_EXIST);
+        }
+
         UserApplication userApplication = new UserApplication();
         userApplication.userId = getUserId();
         userApplication.applicationId = targetId;
@@ -609,7 +690,11 @@ public class ServiceImpl implements Service {
 
     @Override
     public RestResult getFavApplications() {
-        List<ApplicationEntityDTO> applicationEntityDTOS = userApplicationRepository.getUserApplications(getUserId());
+        Subject subject = SecurityUtils.getSubject();
+        boolean fullInfo = subject.isAuthenticated() && subject.isPermitted("user:admin");
+        String userId = getUserId();
+
+        List<ApplicationEntityDTO> applicationEntityDTOS = userApplicationRepository.getUserApplications(userId);
         List<ApplicationEntity> entities = new ArrayList<>();
         applicationEntityDTOS.forEach(dto -> {
             ApplicationEntity entity = new ApplicationEntity();
@@ -624,7 +709,141 @@ public class ServiceImpl implements Service {
             entity.setCreateDt(dto.getCreate_dt());
             entities.add(entity);
         });
-        return RestResult.ok(entities);
+
+        // 收藏记录可能早于分配变更：应用后来被分配给别的公司后，当前用户不应再看到它
+        List<ApplicationEntity> visibleEntities = fullInfo
+                ? entities
+                : applicationVisibilityService.filterVisible(entities, userId);
+        return RestResult.ok(visibleEntities);
+    }
+
+    @Override
+    public RestResult listCompanies() {
+        CompanyListResponse response = new CompanyListResponse();
+        response.enabled = companyService.isEnabled();
+        List<CompanyPojo> companies = new ArrayList<>();
+        for (OrgCompanyEntity company : companyService.listCompanies()) {
+            CompanyPojo pojo = new CompanyPojo();
+            pojo.companyId = company.id;
+            pojo.name = company.name;
+            pojo.status = company.status;
+            companies.add(pojo);
+        }
+        response.companies = companies;
+        return RestResult.ok(response);
+    }
+
+    @Override
+    public RestResult getApplicationCompanies(String targetId) {
+        if (StringUtils.isNullOrEmpty(targetId)) {
+            return RestResult.error(ERROR_INVALID_PARAMETER);
+        }
+        Optional<ApplicationEntity> optional = applicationEntityRepository.findByTargetId(targetId);
+        if (!optional.isPresent()) {
+            return RestResult.error(ERROR_NOT_EXIST);
+        }
+        ApplicationCompanyResponse response = new ApplicationCompanyResponse();
+        response.targetId = targetId;
+        response.global = optional.get().isGlobal();
+        response.companyIds = applicationVisibilityService.loadAssignedCompanyIds(targetId);
+        return RestResult.ok(response);
+    }
+
+    @Override
+    public RestResult assignApplicationCompanies(String targetId, List<Integer> companyIds) {
+        if (StringUtils.isNullOrEmpty(targetId)) {
+            return RestResult.error(ERROR_INVALID_PARAMETER);
+        }
+        if (!applicationEntityRepository.findByTargetId(targetId).isPresent()) {
+            return RestResult.error(ERROR_NOT_EXIST);
+        }
+        // companyIds 为 null 表示不修改；空列表表示不再分配给任何公司（配置了组织库时客户端不可见）
+        if (companyIds == null) {
+            return RestResult.ok(null);
+        }
+
+        // 只接受组织架构服务里真实存在的公司，避免写入脏数据
+        Set<Integer> validCompanyIds = new HashSet<>();
+        for (OrgCompanyEntity company : companyService.listCompanies()) {
+            validCompanyIds.add(company.id);
+        }
+        List<Integer> toSave = new ArrayList<>();
+        for (Integer companyId : companyIds) {
+            if (companyId == null) {
+                continue;
+            }
+            if (!validCompanyIds.contains(companyId)) {
+                return RestResult.error(ERROR_INVALID_PARAMETER);
+            }
+            if (!toSave.contains(companyId)) {
+                toSave.add(companyId);
+            }
+        }
+
+        // 覆盖式保存：先清空该应用的关系，再写入勾选的公司
+        applicationCompanyRepository.deleteByApplicationId(targetId);
+        if (!toSave.isEmpty()) {
+            List<ApplicationCompany> rows = new ArrayList<>(toSave.size());
+            for (Integer companyId : toSave) {
+                rows.add(new ApplicationCompany(targetId, companyId));
+            }
+            applicationCompanyRepository.saveAll(rows);
+        }
+        return RestResult.ok(null);
+    }
+
+    @Override
+    public RestResult addCompanyApplications(int companyId, List<String> targetIds) {
+        if (companyId <= 0 || targetIds == null || targetIds.isEmpty()) {
+            return RestResult.error(ERROR_INVALID_PARAMETER);
+        }
+        // 公司必须存在于组织架构服务里
+        boolean companyExists = false;
+        for (OrgCompanyEntity company : companyService.listCompanies()) {
+            if (company.id == companyId) {
+                companyExists = true;
+                break;
+            }
+        }
+        if (!companyExists) {
+            return RestResult.error(ERROR_INVALID_PARAMETER);
+        }
+
+        List<ApplicationCompany> toSave = new ArrayList<>();
+        for (String targetId : targetIds) {
+            if (StringUtils.isNullOrEmpty(targetId)) {
+                continue;
+            }
+            Optional<ApplicationEntity> optionalApplication = applicationEntityRepository.findByTargetId(targetId);
+            if (!optionalApplication.isPresent()) {
+                return RestResult.error(ERROR_NOT_EXIST);
+            }
+            // 公司维度只管理「应用」（type 0 普通应用 / 3 纯网页应用）
+            int type = optionalApplication.get().getType();
+            if (type != 0 && type != 3) {
+                return RestResult.error(ERROR_CODE_APPLICATION_TYPE_INVALID);
+            }
+            // 已关联的忽略，保证接口幂等
+            if (!applicationCompanyRepository.findByApplicationIdAndCompanyId(targetId, companyId).isPresent()) {
+                toSave.add(new ApplicationCompany(targetId, companyId));
+            }
+        }
+        if (!toSave.isEmpty()) {
+            applicationCompanyRepository.saveAll(toSave);
+        }
+        return RestResult.ok(null);
+    }
+
+    @Override
+    public RestResult removeCompanyApplication(int companyId, String targetId) {
+        if (companyId <= 0 || StringUtils.isNullOrEmpty(targetId)) {
+            return RestResult.error(ERROR_INVALID_PARAMETER);
+        }
+        if (!applicationEntityRepository.findByTargetId(targetId).isPresent()) {
+            return RestResult.error(ERROR_NOT_EXIST);
+        }
+        applicationCompanyRepository.deleteByApplicationIdAndCompanyId(targetId, companyId);
+        return RestResult.ok(null);
     }
 
     private ApplicationEntity convertApplicationPojo(PojoApplicationEntity pojoApplicationEntity) {

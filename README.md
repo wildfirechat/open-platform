@@ -62,6 +62,49 @@ config是IM验证页面合法性的方法。页面去后台获取config签名，
 ## 启动
 请参考[open-server](./open-server)说明。
 
+## 多公司支持（应用分配）
+开放平台支持按公司区分应用可见范围，用于一套 IM/开放平台服务多个公司（多租户）的场景。
+
+### 数据来源与关系表
+* **第二个数据源**：只读直连组织通讯录服务（[organization-platform](../organization-platform)）的数据库。
+  公司列表取自 `t_organization`（`org_type = 0` 的公司根节点），用户所属公司取自 `t_employment`
+  （`status = 0` 在职）。不经过 HTTP，组织通讯录服务短暂不可用时开放平台仍可启动。
+* **关系对应表**：开放平台自己的库里新增 `t_application_company`（`application_id` + `company_id`）。
+
+### 分配语义
+* **可见性只由分配关系决定**：应用分配给哪些公司，就只有哪些公司的员工能看到；
+* **未配置组织架构服务数据源**：不区分公司，所有应用所有人可见（与升级前行为一致）；
+* **配置了组织架构服务数据源时**：
+  * **没有分配的应用**（关系表里没有该应用的记录）→ **所有客户端都不可见**（管理后台仍能看到，需先分配公司）；
+  * **新建的应用**默认没有分配 → 客户端不可见，需要先在后台分配公司；
+  * **已分配的应用** → 只有分配公司的员工能在客户端工作台看到它；
+* **全局应用**（管理后台勾选「全局应用」）不是「跨公司可见」的豁免，而是「**在分配到的公司范围内全员可见**」：
+  它同样要分配公司（可分配多家），分配后出现在这些公司客户端的「全员」区，该公司所有员工无需手动添加即可看到；
+  全局应用未分配时，与其他应用一样客户端不可见；
+* 管理后台始终可以看到全部应用，并展示每个应用分配给了哪些公司，不受公司过滤影响；
+* 管理后台「应用」页可以按应用设置可见公司；配置数据源后侧边栏还会出现「公司」页面，
+  可以按公司维度查看、添加、移除关联应用。
+
+### 配置
+在 `open-server/config/application.properties` 中配置第二个数据源（不配置时该能力关闭，
+所有应用对所有公司可见，与升级前行为一致）：
+
+```properties
+spring.org-datasource.hikari.jdbc-url=jdbc:mysql://127.0.0.1:3306/organization_server?serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
+spring.org-datasource.hikari.username=readonly
+spring.org-datasource.hikari.password=123456
+spring.org-datasource.hikari.driver-class-name=com.mysql.cj.jdbc.Driver
+spring.org-datasource.hikari.read-only=true
+```
+
+建议使用只读账号，只授予组织库 `t_organization`、`t_employment` 的查询权限。该数据源
+`hbm2ddl` 固定为 `none`，开放平台不会修改组织通讯录服务的表结构。
+
+### 客户端行为
+工作台（`work.html`）首次加载时通常还没登录，此时拿不到任何应用；登录成功后按当前用户所属公司
+拉取一次应用列表（只包含已分配给该公司的应用）。应用详情、收藏列表同样按公司过滤。
+「全局应用」会出现在这些公司的「全员」区，普通应用出现在「我的」区（用户自行添加/收藏）。
+
 ## Nginx 反向代理与 IP 白名单
 默认打包部署时，open-server API、open-web 管理后台和 open-work 工作页面都跑在同一个端口（`8880`）上。如果希望对管理后台做 IP 白名单控制，推荐在前面加一层 Nginx 反向代理，通过 `allow/deny` 限制访问来源。
 

@@ -104,6 +104,14 @@
         <template #footer>
             <div class="footer">
                 <el-button v-if="isEdit" type="danger" plain @click="confirmDelete">删除</el-button>
+                <!-- 应用分配也放在编辑弹窗里，避免只在卡片角落才找得到入口；未配置组织库时不显示 -->
+                <el-button
+                    v-if="isEdit && config.key === 'app' && companyEnabled"
+                    class="assign-entry"
+                    @click="$emit('assign', form)"
+                >
+                    分配可见公司
+                </el-button>
                 <span class="footer-gap"></span>
                 <el-button @click="$emit('update:modelValue', false)">取消</el-button>
                 <el-button type="primary" :loading="submitting" @click="submit">
@@ -146,9 +154,14 @@ export default {
         submitting: {
             type: Boolean,
             default: false
+        },
+        // 是否配置了组织架构服务数据源；未配置时不显示「分配可见公司」入口
+        companyEnabled: {
+            type: Boolean,
+            default: false
         }
     },
-    emits: ['update:modelValue', 'submit', 'delete'],
+    emits: ['update:modelValue', 'submit', 'delete', 'assign'],
     data() {
         return {
             uploadUrl: UPLOAD_MEDIA_URL,
